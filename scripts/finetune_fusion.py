@@ -334,9 +334,16 @@ class BidirModel(nn.Module):
 
     @torch.no_grad()
     def init_mix(self, y: np.ndarray, cache: NumericCache, src: TokenSource, device,
-                 min_pos: int = 10) -> list[dict]:
-        """Start each (subset, label) at the single-modality model with the higher val AUROC,
-        pooling val samples over the forced conditions by the subset actually present."""
+                 min_pos: int = 10, rule: str = "select") -> list[dict]:
+        """Set the mixing weights of each (subset, label) from the val set, pooling val samples
+        over the forced conditions by the subset actually present.
+
+        ``select``: the single-modality model with the higher val AUROC (a, b = 1, 0 or 0, 1).
+        ``avg``: logit average when any waveform is present, numeric alone otherwise.
+        ``stack``: logistic regression of the label on (numeric logit, waveform logit) per
+        subset (numeric logit alone without waveforms); a, b, c = its weights and intercept.
+        Cells with fewer than ``min_pos`` positives keep the numeric model.
+        """
         self.eval()
         n = len(y)
         zs, ws, ss = [], [], []
@@ -359,12 +366,24 @@ class BidirModel(nn.Module):
                 an = P.auroc(yy[ok, k], zn[ok, k]) if pos >= min_pos and pos < ok.sum() else np.nan
                 aw = P.auroc(yy[ok, k], zw[ok, k]) if pos >= min_pos and pos < ok.sum() else np.nan
                 wave_first = s > 0 and np.isfinite(aw) and aw > an
-                self.a[s, k], self.b[s, k] = (0.0, 1.0) if wave_first else (1.0, 0.0)
+                a, b, c = (0.0, 1.0, 0.0) if wave_first else (1.0, 0.0, 0.0)
+                if rule == "avg" and s > 0:
+                    a, b = 0.5, 0.5
+                elif rule == "stack" and np.isfinite(an):
+                    from sklearn.linear_model import LogisticRegression
+                    x = np.stack([zn[ok, k], zw[ok, k]], 1) if s > 0 else zn[ok, k][:, None]
+                    lr = LogisticRegression(C=1.0, max_iter=1000).fit(x, yy[ok, k])
+                    a, c = float(lr.coef_[0, 0]), float(lr.intercept_[0])
+                    b = float(lr.coef_[0, 1]) if s > 0 else 0.0
+                elif rule not in ("select", "avg", "stack"):
+                    raise ValueError(rule)
+                self.a[s, k], self.b[s, k], self.c[s, k] = a, b, c
                 table.append({"subset": SUBSET_NAME.get(s, "none"), "label": k,
                               "n": int(ok.sum()), "pos": pos,
                               "val_auroc_numeric": None if np.isnan(an) else round(float(an), 4),
                               "val_auroc_wave": None if np.isnan(aw) else round(float(aw), 4),
-                              "primary": "wave" if wave_first else "numeric"})
+                              "primary": "wave" if wave_first else "numeric",
+                              "a": round(a, 4), "b": round(b, 4), "c": round(c, 4)})
         return table
 
 
@@ -412,6 +431,9 @@ def main() -> None:
     ap.add_argument("--eval-only", default=None,
                     help="best.pt of an earlier run: skip training, score test conditions")
     ap.add_argument("--token-mode", default="joint", choices=["joint", "subsets", "independent"])
+    ap.add_argument("--mix-init", default="select", choices=["select", "avg", "stack"],
+                    help="bidir: how the val set sets the mixing weights (with --steps 0 these "
+                         "are plain late-fusion baselines on the same frozen models)")
     ap.add_argument("--token-device", default=None, choices=["cpu"],
                     help="keep CARMEN tokens in host memory and move batches to the GPU "
                          "(when the tokens do not fit next to other jobs)")
@@ -485,7 +507,8 @@ def main() -> None:
         wave_model = FusionModel("wave", None, d_carmen, m, len(labels))
         wave_model.load_state_dict(wck["model"])
         model = BidirModel(wave_model, d_carmen, m, len(labels)).to(device)
-        mix_init = model.init_mix(samples["val"]["y"], win["val"], toks["val"], device)
+        mix_init = model.init_mix(samples["val"]["y"], win["val"], toks["val"], device,
+                                  rule=args.mix_init)
         print("bidir start (primary per subset / label): " + "  ".join(
             f"{r['subset']}:{r['label']}={r['primary'][0]}" for r in mix_init), flush=True)
         print(f"numeric outputs cached ({time.time() - t0:.0f}s)", flush=True)
