@@ -615,6 +615,49 @@ def arr_present_fig(cmp: dict, present: dict, out: Path, method: str = "bidir",
     plt.close(fig)
 
 
+LATE_DESIGNS = [("late_select", "선택 (조합별 더 나은 모델)", BLUE),
+                ("late_avg", "평균 (logit 평균)", ORANGE),
+                ("late_stack", "스태킹 (val 로지스틱 회귀)", "#6250d6")]
+
+
+def late_fig(specs: list[tuple[str, dict, str]], out: Path, conds: list[tuple[str, str]],
+             pair: str = "bidir", name: str = "late_vs_bidir") -> None:
+    """Late-fusion baselines minus ``pair`` (``d_*_vs_<pair>`` from ``cv_folds.py pool
+    --pair-prefix``), per task / label and waveform condition."""
+    fig, axes = plt.subplots(2, len(specs), figsize=(3.9 * len(specs), 7.0), squeeze=False)
+    x = np.arange(len(conds))
+    for col, (label, cmp, h) in enumerate(specs):
+        r = cmp["horizons"][h]
+        ms = r["methods"]
+        n_pos = round(r["n"] * r["prevalence"])
+        for row, key in enumerate(("auroc", "auprc")):
+            ax = axes[row, col]
+            ax.axhline(0, color=MUTED, lw=1.5, ls="--", label="양방향 잔차 = 0")
+            for i, (prefix, label_d, color) in enumerate(LATE_DESIGNS):
+                dx = (i - 1) * 0.2
+                pts = [(j, ms[f"{prefix}:{c}"]) for j, (c, _) in enumerate(conds)
+                       if f"d_{key}_vs_{pair}" in ms.get(f"{prefix}:{c}", {})]
+                ys = np.array([v[f"d_{key}_vs_{pair}"] for _, v in pts])
+                ci = np.array([v[f"d_{key}_ci_vs_{pair}"] for _, v in pts])
+                ax.errorbar(np.array([j for j, _ in pts]) + dx, ys,
+                            yerr=[ys - ci[:, 0], ci[:, 1] - ys], fmt="o", color=color, ms=5.5,
+                            capsize=2.5, lw=1.4, mec=SURFACE, mew=1.0, label=label_d)
+            ax.set_xticks(x, [lab for _, lab in conds], fontsize=8)
+            ax.grid(axis="x", visible=False)
+            ax.set_title(f"{label} · Δ{key.upper()}\n(test n={r['n']}, 양성 {n_pos})",
+                         fontsize=10)
+            if col == 0:
+                ax.set_ylabel(f"{key.upper()} 차이 (vs 양방향 잔차)")
+    handles, labs = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labs, loc="lower center", ncol=len(labs), frameon=False,
+               bbox_to_anchor=(0.5, -0.03))
+    fig.suptitle("단순 후기 융합 - 양방향 잔차 (같은 고정 모델, paired patient bootstrap 95% CI)",
+                 color=INK, fontsize=13, y=1.01)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    fig.savefig(out / f"{name}.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("json")
@@ -641,6 +684,12 @@ def main() -> None:
                     help="compare_ioh output per task for task_delta.png (repeatable)")
     ap.add_argument("--task-delta-bidir", default=None, metavar="PREFIX",
                     help="also draw PREFIX (bidirectional residual) in task_delta_bidir.png")
+    ap.add_argument("--late", nargs=3, action="append", default=[],
+                    metavar=("LABEL", "JSON", "HORIZON"),
+                    help="pooled comparison with late_* and bidir (--pair-prefix bidir): one "
+                         "panel column of late_vs_bidir.png (repeatable)")
+    ap.add_argument("--late-conds", nargs="+", default=["eap", "a", "ep", "none"])
+    ap.add_argument("--late-name", default="late_vs_bidir")
     ap.add_argument("--arr", action="store_true",
                     help="JSON is a pooled arrhythmia CV comparison: draw arr_abs / arr_delta")
     ap.add_argument("--arr-gbm", action="store_true",
@@ -668,6 +717,13 @@ def main() -> None:
                           ("bidir", "파형 + 수치 (양방향 잔차)", AQUA)])
         if args.arr_present:
             arr_present_fig(d, json.loads(Path(args.arr_present).read_text()), out)
+        print(f"figures in {out}")
+        return
+    if args.late:
+        names = dict(ARR_CONDS) | {"a": "ABP", "ep": "ECG\nPPG"}
+        late_fig([(lab.replace("\\n", "\n"), json.loads(Path(pth).read_text()), h)
+                  for lab, pth, h in args.late], out,
+                 [(c, names[c]) for c in args.late_conds], name=args.late_name)
         print(f"figures in {out}")
         return
     if args.task_delta:
