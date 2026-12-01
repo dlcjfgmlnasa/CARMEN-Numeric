@@ -2,6 +2,9 @@
 
     # 5 folds over the VitalDB Arrhythmia Database cases present in the cache
     python scripts/cv_folds.py make --arr-dir $ARR --label-data $SIG --k 5 --out $R/folds_arr
+    # 5 folds over the labelled cases of a case-level task (strata = the label)
+    python scripts/cv_folds.py make --task aki --cases-csv $CL --labs-csv $LB --label-data $SIG \
+        --k 5 --out $R/folds_aki
     # per fold f: train / fine-tune with --split $R/folds_arr/fold{f}.json, then
     #   compare_ioh.py ... --split $R/folds_arr/fold{f}.json --dump cmp_f{f}.npz
     python scripts/cv_folds.py pool cmp_f0.npz ... cmp_f4.npz --reference numeric_ft \
@@ -38,23 +41,35 @@ def make(args) -> None:
     import pandas as pd
     from sklearn.model_selection import StratifiedGroupKFold
 
-    meta = pd.read_csv(Path(args.arr_dir) / "metadata.csv")
     idx = pd.read_csv(Path(args.label_data) / "index.csv").set_index("caseid")
-    meta = meta[meta.case_id.isin(idx.index)].reset_index(drop=True)
+    if args.task == "arrhythmia":
+        if args.arr_dir is None:
+            raise ValueError("arrhythmia needs --arr-dir")
+        meta = pd.read_csv(Path(args.arr_dir) / "metadata.csv")
+        meta = meta[meta.case_id.isin(idx.index)].reset_index(drop=True)
 
-    def stratum(classes: str) -> int:
-        have = {c.strip() for c in str(classes).split(",")}
-        return next((s for name, s in ARR_STRATA if name in have), 1)
+        def stratum(classes: str) -> int:
+            have = {c.strip() for c in str(classes).split(",")}
+            return next((s for name, s in ARR_STRATA if name in have), 1)
 
-    y = meta.rhythm_classes.map(stratum).to_numpy()
-    groups = idx.loc[meta.case_id, "subjectid"].to_numpy()
-    folds = np.zeros(len(meta), int)
+        cid = meta.case_id.to_numpy()
+        y = meta.rhythm_classes.map(stratum).to_numpy()
+        legend = "(1 none, 2 AF, 3 VA, 4 brady/conduction)"
+    else:  # case-level task: every labelled case of the cache's split, stratified by label
+        import downstream_tasks as T
+
+        split = json.loads((Path(args.label_data) / "split.json").read_text())
+        cid = np.array(sorted({int(c) for p in ("train", "val", "test") for c in split[p]}))
+        lab = T._case_labels(args.task, cid, args.cases_csv, args.labs_csv)
+        cid, y = cid[np.isfinite(lab)], lab[np.isfinite(lab)].astype(int)
+        legend = "(0 negative, 1 positive)"
+    groups = idx.loc[cid, "subjectid"].to_numpy()
+    folds = np.zeros(len(cid), int)
     cv = StratifiedGroupKFold(n_splits=args.k, shuffle=True, random_state=args.seed)
-    for f, (_, te) in enumerate(cv.split(np.zeros(len(meta)), y, groups)):
+    for f, (_, te) in enumerate(cv.split(np.zeros(len(cid)), y, groups)):
         folds[te] = f
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    cid = meta.case_id.to_numpy()
     for f in range(args.k):
         v = (f + 1) % args.k
         split = {"test": sorted(int(c) for c in cid[folds == f]),
@@ -65,8 +80,8 @@ def make(args) -> None:
     (out / "all.json").write_text(json.dumps({"train": sorted(int(c) for c in cid),
                                               "val": [], "test": []}))
     tab = pd.crosstab(folds, y)
-    print(f"{len(meta)} cases ({len(set(groups))} patients) in {args.k} folds; strata per fold "
-          f"(1 none, 2 AF, 3 VA, 4 brady/conduction):\n{tab}")
+    print(f"{len(cid)} cases ({len(set(groups))} patients) in {args.k} folds; strata per fold "
+          f"{legend}:\n{tab}")
 
 
 def pool(args) -> None:
@@ -124,7 +139,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     mk = sub.add_parser("make", help="write fold<k>.json split files")
-    mk.add_argument("--arr-dir", required=True, help="VitalDB Arrhythmia Database dir")
+    mk.add_argument("--task", default="arrhythmia", help="arrhythmia, or a case task (aki ...)")
+    mk.add_argument("--arr-dir", default=None, help="VitalDB Arrhythmia Database dir")
+    mk.add_argument("--cases-csv", default=None, help="clinical_data.csv (case tasks)")
+    mk.add_argument("--labs-csv", default=None, help="lab_data.csv (aki)")
     mk.add_argument("--label-data", required=True, help="cache (index.csv: caseid, subjectid)")
     mk.add_argument("--k", type=int, default=5)
     mk.add_argument("--seed", type=int, default=0)
