@@ -65,11 +65,15 @@ carmen_numeric/
   data/vitaldb.py  VitalDB -> rows (static / monitor / lab)
   data/dataset.py  windows, collate, patient split
   data/subset.py   field profiles (signal-only) and derived caches
+  data/trackmap.py device track names (IntelliVue, Datex-Ohmeda, Masimo ...) -> monitor fields
+  data/vital_generic.py  any .vital recording -> monitor-only rows (no clinical table)
 scripts/
   prepare_vitaldb.py   build the row cache (API download or local .vital files)
   pretrain.py          masked-token pre-training (CPU, 1 GPU or torchrun DDP)
   eval_ckpt.py         score checkpoints on splits / all of VitalDB, three mask regimes
   derive_subset.py     field-subset cache from a prepared one (no re-parsing)
+  prepare_vital_dir.py monitor-only cache from a folder of .vital files of any hospital
+                       (--discover lists the tracks first)
   orch/orchctl.py      주경야독 GPU API client (from Biosignal-Foundation-Model)
   orch/node_pretrain.sh  prepare + train on the GPU node
 tests/

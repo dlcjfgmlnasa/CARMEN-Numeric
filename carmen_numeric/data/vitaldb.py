@@ -146,6 +146,27 @@ def _clip_valid(x: np.ndarray, lo: float, hi: float) -> np.ndarray:
     return x
 
 
+def minute_medians(
+    seg: np.ndarray,  # (n_min * 60, F) 1 s samples, columns = names
+    names: list[str],
+    sqi: np.ndarray | None = None,  # (n_min * 60,) BIS SQI, required when "bis" is in names
+) -> np.ndarray:  # (n_min, F), NaN where a minute has no in-range sample
+    """Per-minute medians of the in-range 1 s samples of each monitor field."""
+    n_min = len(seg) // 60
+    mon = np.empty((n_min, len(names)))
+    for j, name in enumerate(names):
+        lo, hi = MONITOR_TRACKS[name][1]
+        x = _clip_valid(seg[: n_min * 60, j], lo, hi)
+        if name == "bis":
+            x[~(sqi[: n_min * 60] >= BIS_MIN_SQI)] = np.nan
+        x = x.reshape(n_min, 60)
+        with np.errstate(all="ignore"):
+            cnt = np.isfinite(x).sum(1)
+            med = np.nanmedian(np.where(cnt[:, None] > 0, x, 0.0), axis=1)
+        mon[:, j] = np.where(cnt > 0, med, np.nan)
+    return mon
+
+
 def anesthesia_window(case: pd.Series, n_sec: int) -> tuple[int, int]:
     """[start, end) in seconds of the .vital timeline, clipped to the recording."""
     start, end = case.get("anestart"), case.get("aneend")
@@ -180,18 +201,7 @@ def build_case(
     # ── monitor rows: per-minute median of 1 s samples ──
     names = list(MONITOR_TRACKS)
     seg = track_data[start : start + n_min * 60].astype(np.float64)
-    sqi = seg[:, -1]
-    mon = np.empty((n_min, len(names)))
-    for j, name in enumerate(names):
-        lo, hi = MONITOR_TRACKS[name][1]
-        x = _clip_valid(seg[:, j], lo, hi)
-        if name == "bis":
-            x[~(sqi >= BIS_MIN_SQI)] = np.nan
-        x = x.reshape(n_min, 60)
-        with np.errstate(all="ignore"):
-            cnt = np.isfinite(x).sum(1)
-            med = np.nanmedian(np.where(cnt[:, None] > 0, x, 0.0), axis=1)
-        mon[:, j] = np.where(cnt > 0, med, np.nan)
+    mon = minute_medians(seg[:, :-1], names, sqi=seg[:, -1])
     keep = np.isfinite(mon).any(1)
     if keep.sum() < min_monitor_rows:
         return None
