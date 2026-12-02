@@ -733,9 +733,10 @@ def cv_case_fig(cmp: dict, out: Path, task_label: str, name: str = "cv_case",
     handles, labs = axes[0, 1].get_legend_handles_labels()
     fig.legend(handles, labs, loc="lower center", ncol=len(labs), frameon=False,
                bbox_to_anchor=(0.67, -0.03))
-    fig.suptitle(f"{task_label} — {cmp.get('folds', '?')}겹 교차검증 pooled (n={r['n']}, "
-                 f"양성 {n_pos}; paired patient bootstrap 95% CI)", color=INK, fontsize=13,
-                 y=1.01)
+    how = ("폴드 안 지표의 평균, 폴드 안 환자 bootstrap" if cmp.get("by_fold")
+           else "pooled, paired patient bootstrap")
+    fig.suptitle(f"{task_label} — {cmp.get('folds', '?')}겹 교차검증 (n={r['n']}, 양성 {n_pos}; "
+                 f"{how} 95% CI)", color=INK, fontsize=13, y=1.01)
     fig.tight_layout(rect=(0, 0.03, 1, 1))
     fig.savefig(out / f"{name}.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
