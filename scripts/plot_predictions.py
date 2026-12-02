@@ -658,6 +658,89 @@ def late_fig(specs: list[tuple[str, dict, str]], out: Path, conds: list[tuple[st
     plt.close(fig)
 
 
+CV_CASE_ABS = [("hypo_minutes", "저혈압 누적 시간 (단일 지표)", MUTED, "o"),
+               ("hand_gbm", "수작업 특징 + GBM", MUTED, "s"),
+               ("numeric_ft", "수치만 (UniTTab 미세조정)", INK2, "o"),
+               ("wave:eap", "파형만 (CARMEN, 있는 파형 전부)", BLUE, "o"),
+               ("late_avg:eap", "후기 융합 · 평균", ORANGE, "o"),
+               ("late_stack:eap", "후기 융합 · stacking", AQUA, "o"),
+               ("late_stack:ep", "후기 융합 · stacking (ABP 없음)", AQUA, "D")]
+CV_CASE_DESIGNS = [("wave", "파형만 (CARMEN)", BLUE), ("late_avg", "후기 융합 · 평균", ORANGE),
+                   ("late_stack", "후기 융합 · stacking", AQUA)]
+CV_CASE_CONDS = [("eap", "ABP\nECG\nPPG"), ("ep", "ECG\nPPG"), ("ap", "ABP\nPPG"), ("a", "ABP"),
+                 ("e", "ECG"), ("p", "PPG"), ("none", "파형\n없음")]
+
+
+def cv_case_fig(cmp: dict, out: Path, task_label: str, name: str = "cv_case",
+                gbm: dict | None = None) -> None:
+    """Pooled k-fold result of one case task (``cv_folds.py pool``, reference = numeric_ft).
+
+    Left: absolute AUROC / AUPRC with 95 % CI. Right: paired difference to the numeric-only
+    model per waveform condition and design. ``gbm``: the same pool with reference hand_gbm,
+    whose numeric_ft row is drawn as the (numeric - GBM) band in the left panels' titles.
+    """
+    h = next(iter(cmp["horizons"]))
+    r = cmp["horizons"][h]
+    ms = r["methods"]
+    n_pos = round(r["n"] * r["prevalence"])
+    rows = [x for x in CV_CASE_ABS if x[0] in ms]
+    fig, axes = plt.subplots(2, 2, figsize=(13.5, 7.6), gridspec_kw={"width_ratios": [1, 1.35]})
+    for row, key in enumerate(("auroc", "auprc")):
+        ax = axes[row, 0]
+        for i, (m, _, color, mk) in enumerate(rows):
+            v = ms[m]
+            ax.plot(v[f"{key}_ci"], [i, i], color=color, lw=2, solid_capstyle="round")
+            hollow = m == "hypo_minutes"
+            ax.plot([v[key]], [i], mk, color=color, ms=7, mec=color if hollow else SURFACE,
+                    mfc=SURFACE if hollow else color, mew=1.5)
+            ax.text(v[f"{key}_ci"][1], i, f"  {v[key]:.3f}", va="center", fontsize=8,
+                    color=INK2)
+        if key == "auprc":
+            ax.axvline(r["prevalence"], color=MUTED, lw=1, ls=":")
+        ax.set_yticks(np.arange(len(rows)), [lab for _, lab, _, _ in rows])
+        ax.invert_yaxis()
+        ax.grid(axis="y", visible=False)
+        title = f"{key.upper()} (선 = 95% CI)"
+        if gbm is not None:
+            g = gbm["horizons"][h]["methods"]["numeric_ft"]
+            title += (f"\n수치만 - GBM: {g[f'd_{key}']:+.3f} "
+                      f"[{g[f'd_{key}_ci'][0]:+.3f}, {g[f'd_{key}_ci'][1]:+.3f}]")
+        if key == "auprc":
+            title += f"  · 점선 = 발생률 {r['prevalence'] * 100:.1f}%"
+        ax.set_title(title, fontsize=10)
+
+        ax = axes[row, 1]
+        ax.axhline(0, color=INK2, lw=1.2, ls="--", label="수치만 = 0")
+        conds = [(c, lab) for c, lab in CV_CASE_CONDS
+                 if any(f"{p}:{c}" in ms for p, _, _ in CV_CASE_DESIGNS)]
+        x = np.arange(len(conds))
+        for i, (prefix, label_d, color) in enumerate(CV_CASE_DESIGNS):
+            dx = (i - 1) * 0.22
+            pts = [(j, ms[f"{prefix}:{c}"]) for j, (c, _) in enumerate(conds)
+                   if f"d_{key}" in ms.get(f"{prefix}:{c}", {})
+                   and not (prefix == "wave" and c == "none")]
+            if not pts:
+                continue
+            ys = np.array([v[f"d_{key}"] for _, v in pts])
+            ci = np.array([v[f"d_{key}_ci"] for _, v in pts])
+            ax.errorbar(np.array([j for j, _ in pts]) + dx, ys,
+                        yerr=[ys - ci[:, 0], ci[:, 1] - ys], fmt="o", color=color, ms=6,
+                        capsize=3, lw=1.6, mec=SURFACE, mew=1.2, label=label_d)
+        ax.set_xticks(x, [lab for _, lab in conds], fontsize=8)
+        ax.grid(axis="x", visible=False)
+        ax.set_ylabel(f"{key.upper()} 차이 (vs 수치만)")
+        ax.set_title(f"Δ{key.upper()} vs 수치만 — x축 = 시험 때 주어진 파형 조합", fontsize=10)
+    handles, labs = axes[0, 1].get_legend_handles_labels()
+    fig.legend(handles, labs, loc="lower center", ncol=len(labs), frameon=False,
+               bbox_to_anchor=(0.67, -0.03))
+    fig.suptitle(f"{task_label} — {cmp.get('folds', '?')}겹 교차검증 pooled (n={r['n']}, "
+                 f"양성 {n_pos}; paired patient bootstrap 95% CI)", color=INK, fontsize=13,
+                 y=1.01)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    fig.savefig(out / f"{name}.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("json")
@@ -699,11 +782,21 @@ def main() -> None:
                     "arr_bidir_present.png")
     ap.add_argument("--compare-methods", nargs="+", default=[],
                     help="NAME=LABEL entries of --compare to draw, in order")
+    ap.add_argument("--cv-case", metavar="LABEL",
+                    help="JSON is a pooled case-task CV comparison (reference numeric_ft): "
+                         "draw <--cv-case-name>.png titled LABEL")
+    ap.add_argument("--cv-case-gbm", help="the same pool with --reference hand_gbm")
+    ap.add_argument("--cv-case-name", default="cv_case")
     args = ap.parse_args()
     d = json.loads(Path(args.json).read_text())
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     setup()
+    if args.cv_case:
+        gbm = json.loads(Path(args.cv_case_gbm).read_text()) if args.cv_case_gbm else None
+        cv_case_fig(d, out, args.cv_case, name=args.cv_case_name, gbm=gbm)
+        print(f"figures in {out}")
+        return
     if args.arr_gbm:
         arr_figs(d, out, [("wf", "파형 특징만 (GBM)", BLUE),
                           ("wfnum", "파형 특징 + 수치 (GBM)", "#1d4f91")],
